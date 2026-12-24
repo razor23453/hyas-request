@@ -19,6 +19,15 @@ canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #stars{color:#8e85c2}
 #stars span{color:#ffefcf;text-shadow:0 0 .7em #ffc084}
 #stars i{color:#494575;font-style:normal}
+
+
+
+
+
+#zoom[aria-pressed="true"] #plus{display:none}
+.closeup main{touch-action:none;cursor:move}
+.closeup #garden{user-select:none;pointer-events:none}
+@media (pointer:coarse){main{touch-action:pinch-zoom}}
 nav{position:fixed;right:calc(18px + env(safe-area-inset-right));bottom:calc(16px + env(safe-area-inset-bottom));display:flex;gap:2px}
 button{color:inherit;background:none;border:0;display:grid;place-items:center;width:46px;height:46px;cursor:pointer;opacity:.58;transition:opacity .2s;outline-offset:-3px;border-radius:50%;-webkit-tap-highlight-color:transparent}
 button::before{content:"";position:absolute;width:36px;height:36px;border:1px solid #cec4ff42;border-radius:50%;background:#110e213d}
@@ -39,6 +48,7 @@ svg{position:relative;width:18px;height:18px;fill:none;stroke:currentColor;strok
   <canvas id="breeze" aria-hidden="true"></canvas>
 </main>
 <nav aria-label="Animation">
+<button id="zoom" aria-label="Zoom in" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.2" cy="10.2" r="6.8"/><path d="M15.3 15.3 21 21M7 10.2h6.4"/><path id="plus" d="M10.2 7v6.4"/></svg></button>
 <button id="motion" aria-label="Pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="pause" d="M9 6v12M15 6v12" stroke-width="2.3"/><path id="play" d="M8 5.5 18.5 12 8 18.5Z" fill="currentColor"/></svg></button>
 <button id="replay" aria-label="Replay"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 10a8 8 0 1 1 .4 5M4.5 4.7V10h5.3"/></svg></button>
 </nav>
@@ -68,10 +78,10 @@ const scale=[
   ".,:'",":;-,.",":i;!+",";~!<+","=+x*o","xvoa+","X*oO%","O%8#X","%#8WM","@#MW","@#&"
 ];
 const palettes=[
- ['#132861','#466cff','#5ca8ff','#e8ffff'],
- ['#2e106f','#8145fd','#b579ff','#fff0ff'],
- ['#590e58','#c032cf','#ff73d4','#fff2f7'],
- ['#023031','#06876b','#39e9ab','#c5fff1'],
+ ['#132861','#466cff','#5ca8ff','#c6f1ff'],
+ ['#2e106f','#8145fd','#b579ff','#f4deff'],
+ ['#590e58','#c032cf','#ff73d4','#ffdeef'],
+ ['#023031','#06876b','#39e9ab','#acffe0'],
  ['#6b361b','#f29953','#ffdc93','#fffffe']
 ];
 const tones=palettes.map(colors=>Array.from({length:11},(_,k)=>{
@@ -113,11 +123,23 @@ function surface(at,ink,start,n,m){
     previous=row;
   }
 }
+const behind=[];
+// A fixed layout keeps per-frame reads fast for the entire point cloud.
+function sampleCell(x,y,ch,h,k,start,object,z){
+  return {x,y,ch,h,k,start,object,z,petal:-1,nx:0,ny:0,nz:0,leafZ:0,
+    mark:'',type:1,fade:1,back:false,localZ:0,axis:0,cy:0,focus:0,
+    offsetX:0,offsetY:0,slot:0,air:0,big:0,rank:0,phase:0,speed:0,
+    seedX:0,seedY:0,turn:0,size:0,land:0,launch:0,flight:0,
+    flex:0,s1:0,c1:0,s2:0,c2:0,s3:0,c3:0,rise:0,
+    camX:0,camY:0,depth:0,zoom:1,shade:1};
+}
+
 function put(x,y,h,k,start,ch,object,z=0){
   const old=grid[y][x];
   if(old&&object&&old.object===object&&old.z>z)return;
+  if(old?.object&&old.object!==object)behind.push(old);
   k=round(max(0,min(10,k)));
-  grid[y][x]={x:x-C,y,ch:ch||choose(scale[k]),h,k,start,object,z};
+  grid[y][x]=sampleCell(x-C,y,ch||choose(scale[k]),h,k,start,object,z);
 }
 // Each raceme has a curved stalk with florets arranged in a spiral.
 const spikes=[
@@ -151,6 +173,7 @@ function paintFlower(f){
   const length=r(54,65),spin=r(0,TAU),open=.55+.45*smooth(f.t*4);
   const nx=sa*w,ny=v;
   const face={x:length*nx,y:length*ny};
+  f.faceZ=length*depth;
   f.faceX=f.x+face.x*f.size;f.faceY=f.y+face.y*f.size;
   const shade=clamp(.46+.54*depth);
   const petals=[];
@@ -186,7 +209,17 @@ function paintFlower(f){
       if(edge>.92)k+=.8;
       const start=f.start+.31+.36*u+.12*edge+rand(-.14,.14);
       put(x,y,f.ink,k+rand(-.6,.6),start,null,f,z);
-      if(grid[y][x].object===f&&grid[y][x].z===z)grid[y][x].petal=petal;
+      const c=grid[y][x];
+      if(c.object===f&&c.z===z){
+        c.petal=petal;
+        // A normal at the letter, from tangents along and across the petal.
+        const m=point(u,b),a=point(u+.001,b),d=point(u,b+.001);
+        const ax=a.x-m.x,ay=a.y-m.y,az=a.z-m.z;
+        const bx=d.x-m.x,by=d.y-m.y,bz=d.z-m.z;
+        let nx=ay*bz-az*by,ny=az*bx-ax*bz,nz=ax*by-ay*bx;
+        const sign=(nz<0?-1:1)/(Math.hypot(nx,ny,nz)||1);
+        c.nx=nx*sign;c.ny=ny*sign;c.nz=nz*sign;
+      }
     },-1,16,6);
   }
   // Bright stamens form a ring around the shadowed throat.
@@ -202,7 +235,7 @@ function paintFlower(f){
 }
 
 function blade(x0,x1,y1,x2,y2,x3,y3,width,h,delay,stem=false){
-  const r=random(243+x3*9),points=[];
+  const r=random(243+x3*9);
   const cubic=(a,b,c,d,t)=>a*(1-t)**3+3*b*t*(1-t)**2+3*c*t*t*(1-t)+d*t**3;
   const path=t=>{
     if(stem&&t>=.55)return axis(stem,(1-t)/.45);
@@ -228,6 +261,8 @@ function blade(x0,x1,y1,x2,y2,x3,y3,width,h,delay,stem=false){
     let ch=rib?line:choose(side?'ix+*oxX%':';:!i/x+');
     if(ch==='/')ch=line;
     put(x,y,3,k+r(-.8,.9),start+r(-.12,.13),ch);
+    const c=grid[y][x];
+    c.leafZ=stem?0:sin(t*1.52)*(x3*.085+sin(x3)*22)+b*width*.35*t;
   },0,92,6);
 }
 
@@ -251,7 +286,7 @@ function plant(){
 
 plant();
 spikes.forEach((s,i)=>s.flowers.forEach(f=>{
-  f.ink=[0,2,1][i];
+  f.stalk=s;f.ink=[0,2,1][i];
   paintFlower(f);
 }));
 // A layer of shadow falls beyond the foreground flowers' curled edges.
@@ -290,7 +325,8 @@ for(const row of grid)for(const c of row){
 }
 // Every glyph has a permanent home in the selectable, plain-text bouquet.
 garden.textContent=grid.map(row=>row.map(c=>c?c.ch:' ').join('')).join('\n');
-const cells=grid.flat().filter(Boolean);
+const faceCells=grid.flat().filter(Boolean);
+const cells=faceCells.concat(behind);
 let canvas=document.querySelector('#breeze');
 const DRIFT=3, FINISHED=15;
 const rootRow=mid+(ground-500)/step;
@@ -305,15 +341,16 @@ function letter(ch,h,k){
   const key=ch.charCodeAt(0)+128*(h*11+k);
   if(letters.has(key))return letters.get(key);
   const i=letters.size,x=(i%32)*32+16,y=floor(i/32)*32+16;
-  atlas.font=(k>=5?'bold ':'')+'16px Consolas, Menlo, monospace';
+  atlas.font='16px Consolas, Menlo, monospace';
   atlas.fillStyle=tones[h][k];
-  atlas.shadowColor=palettes[h][k<8?1:2]+(k<3?'70':k<5?'c0':'ff');
-  atlas.shadowBlur=k<4?4:8;
+  atlas.shadowColor=palettes[h][1]+(k<3?'70':k<5?'c0':'ff');
+  atlas.shadowBlur=k<4?5:9;
   atlas.save();
   atlas.beginPath();atlas.rect(x-15,y-15,30,30);atlas.clip();
   atlas.fillText(ch,x,y+1);
-  if(k>=6){
-    atlas.globalAlpha=.45;atlas.shadowBlur=12;atlas.fillText(ch,x,y+1);
+  if(k>=4){
+    atlas.shadowColor=palettes[h][1]+'e0';
+    atlas.globalAlpha=.35;atlas.shadowBlur=12;atlas.fillText(ch,x,y+1);
   }
   atlas.restore();
   letters.set(key,i);
@@ -321,9 +358,61 @@ function letter(ch,h,k){
 }
 const glints=palettes.map((_,h)=>Object.fromEntries(Array.from('.:+*-|x',ch=>
   [ch,Array.from({length:11},(_,k)=>letter(ch,h,k))])));
+// Use larger type in continuous regions and keep finer type for the contours.
+// Small underlying characters preserve the shading around each larger one.
+const marks='@#%&*+X80aox={}Q';
+const seeded=random(4328);
+for(const c of cells){
+  c.mark=c.h===4?'*':c.h===3?('i/|!xv+')[floor(seeded(0,7))]:marks[floor(seeded(0,marks.length))];
+  c.type=1;c.fade=1;c.back=false;
+  const f=c.object;
+  if(f){
+    const z=c.h===4?f.faceZ+13:c.z;
+    c.localZ=z*f.size/unit;
+    c.axis=f.x/unit;
+    c.cy=mid+(f.y-500)/step;
+    c.focus=clamp(.48+c.localZ/60);
+  }else{
+    c.localZ=(c.leafZ||0)/unit;
+    c.axis=0;c.cy=rootRow;
+    c.focus=.54;
+  }
+}
+for(const c of behind){c.back=true;c.fade=.23}
+function setTypeSize(n){
+  for(const c of faceCells){c.type=1;c.fade=1}
+  for(let top=0;top<H;top+=n)for(let left=0;left<W;left+=n){
+    let high=-Infinity,center=null;
+    const group=[];
+    for(let j=0;j<n;j++)for(let i=0;i<n;i++){
+      const c=grid[top+j]?.[left+i];
+      if(!c)continue;
+      group.push(c);
+      const score=c.k+2*c.focus+(c.h===4?10:0)-abs(i-(n-1)*.5)-abs(j-(n-1)*.5);
+      if(score>high){high=score;center=c}
+    }
+    if(group.length<n*n*.71||center.k<4||center.h===4)continue;
+    const leaves=center.h===3;
+    const amount=leaves ? .51 : .39;
+    if(((left*413+top*97+top*left*13)%103)/103>amount)continue;
+    const avg=group.reduce((a,c)=>a+c.k,0)/group.length;
+    if(avg<2.8)continue;
+    for(const c of group){
+      c.fade=c.k>7?.26:.12;
+      if(c===center){
+        c.fade=1;c.type=n*1.045;
+        c.offsetX=left-C+(n-1)*.5-c.x;
+        c.offsetY=top+(n-1)*.5-c.y;
+      }
+    }
+  }
+}
+
 const rng=random(202611);
 for(const c of cells){
   c.slot=letter(c.ch,c.h,c.k);
+
+  c.big=letter(c.mark||c.ch,c.h,c.k);
   c.air=letter(c.ch,c.h,max(c.k,round(rng(5,9))));
   c.rank=rng();c.phase=rng(0,TAU);c.speed=rng(.42,1.12);
   c.seedX=rng(-1.08,1.08);c.seedY=rng(-1.1,1.1);
@@ -345,10 +434,10 @@ for(const c of cells){
 const batch=new Float32Array((cells.length+3000)*5);
 let count=0;
 function emit(x,y,slot,size=1,opacity=1){
-  batch[count++]=x;
-  batch[count++]=y;
+  batch[count++]=(x-lens.x)*lens.scale;
+  batch[count++]=(y-lens.y)*lens.scale;
   batch[count++]=slot;
-  batch[count++]=size;
+  batch[count++]=size*lens.scale;
   batch[count++]=opacity;
 }
 function gpuRenderer(gl){
@@ -447,6 +536,7 @@ function resize(){
   const sy=min(sx*1.13,height*.97/box.height);
   art.style.transform='translate(-50%,-50%) scale('+sx+','+sy+')';
   dx=box.width*sx/W;dy=box.height*sy/H;
+  setTypeSize(dy<3.55?3:2);
   const extraX=min(440,max(0,ceil((width/dx-W)/2)));
   const extraY=min(250,max(0,ceil((height/dy-H)/2)));
   const r=random(729);
@@ -473,8 +563,88 @@ const sparkles=Array.from({length:295},()=>({
   x:rand(-C,C),y:rand(0,H),phase:rand(0,TAU),speed:rand(.72,2.56),h:floor(rand(0,5))
 }));
 
+// A small orbit around the stems gives real parallax to the curled petals.
+const view={x:0,y:0,tx:0,ty:0,last:0};
+
+const zoomButton=document.getElementById('zoom');
+const lens={on:false,mix:0,scale:1,x:0,y:0};
+function updateLens(t){
+  const maxZoom=dy<3.55?2.5:2.04;
+  const elapsed=min(.10,max(0,t-view.last));
+  lens.mix=paused?Number(lens.on):mix(lens.mix,Number(lens.on),1-Math.exp(-elapsed*8));
+  lens.scale=1+(maxZoom-1)*lens.mix;
+  lens.x=82*lens.mix*view.x;
+  lens.y=lens.mix*(-30*smooth((t-6)/6)+view.y*48);
+}
+function magnify(on){
+  lens.on=on;
+  zoomButton.setAttribute('aria-pressed',String(on));
+  zoomButton.setAttribute('aria-label',on?'Zoom out':'Zoom in');
+  document.body.classList.toggle('closeup',on);
+  if(!on&&paused){view.x=0;view.y=0}
+  if(paused)render(time);
+}
+zoomButton.addEventListener('click',()=>magnify(!lens.on));
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&lens.on)magnify(false)});
+
+const plane=new Float32Array(W*H);
+function moveCamera(t){
+  const dt=max(0,min(.08,t-view.last));view.last=t;
+  view.x+=(view.tx-view.x)*(1-Math.exp(-dt*6));
+  view.y+=(view.ty-view.y)*(1-Math.exp(-dt*6));
+  const yaw=.116*sin(.78*t+.4)+.25*view.x;
+  const tilt=.059*sin(.96*t)+.15*view.y;
+  const cs=cos(yaw),sn=sin(yaw),ct=cos(tilt),st=sin(tilt);
+  plane.fill(-999);
+  for(const c of cells){
+    const f=c.object;
+    const lateral=c.x-c.axis;
+    const y=(c.y-c.cy)*1.66;
+    const z=cs*c.localZ-sn*lateral;
+    const depth=ct*z+st*y;
+    const p=720/(720-depth);
+    c.camX=f?c.axis+p*(lateral*cs+sn*c.localZ):c.x+sn*c.localZ;
+    c.camY=f?c.cy+p*(y*ct-z*st)/1.66:c.y-st*c.localZ/1.66;
+    c.depth=f?depth:-35+c.localZ;
+    c.zoom=f?p:1;
+    if(f&&c.nz){
+      const nx=c.nx*cs+c.nz*sn,nz=c.nz*cs-c.nx*sn;
+      const ny=c.ny*ct-nz*st;
+      const diffuse=clamp(-.54*nx-.62*ny+.55*nz);
+      const spec=pow(clamp(-.295*nx-.34*ny+.89*nz),12);
+      c.shade=.61+.47*diffuse+.22*spec;
+    }else c.shade=1;
+    const index=round(c.camY)*W+C+round(c.camX);
+    if(plane[index]<c.depth)plane[index]=c.depth;
+  }
+}
+function visibility(c){
+  const x=c.camX+C,y=c.camY,ix=floor(x),iy=floor(y);
+  const i=iy*W+ix,dx=x-ix,dy=y-iy;
+  const limit=c.depth+4;
+  const a=clamp((plane[i]-limit)*.16),b=clamp((plane[i+1]-limit)*.16);
+  const d=clamp((plane[i+W]-limit)*.16),e=clamp((plane[i+W+1]-limit)*.16);
+  return 1-mix(mix(a,b,dx),mix(d,e,dx),dy);
+}
+function look(e){
+  view.tx=clamp(e.clientX/width)*2-1;
+  view.ty=clamp(e.clientY/height)*2-1;
+  if(paused&&lens.on){
+    view.x=view.tx;view.y=view.ty;render(time);
+  }
+}
+function resetLook(){view.tx=0;view.ty=0}
+const stage=document.querySelector('main');
+stage.addEventListener('pointermove',look);
+stage.addEventListener('pointerdown',look);
+stage.addEventListener('pointerleave',resetLook);
+stage.addEventListener('pointercancel',resetLook);
+stage.addEventListener('pointerup',e=>{if(e.pointerType!=='mouse')resetLook()});
+
 function render(t){
   count=0;
+  updateLens(t);
+  if(t<DRIFT){view.last=t;view.x=0;view.y=0}else moveCamera(t);
   const rx=width/(2*dx),ry=height/(2*dy);
   const crowd=clamp(width*height/1080000);
   const gust=smooth((t-4.6)/4);
@@ -487,21 +657,28 @@ function render(t){
     const early=t<c.land;
     let u=1;
     if(early){
+      if(c.back)continue;
       u=smooth((t-c.launch)*c.flight);
       if(c.rank>.19&&u<.16+.31*c.rank)continue;
     }
-    // Rotate each letter about the rooted base by a height-dependent angle.
-    // The smaller waves trail behind the main gust, like a flexible stem.
+    const front=early&&u<.69?1:visibility(c);
+    if((c.back&&front<.32)||(!early&&front<.06))continue;
     const angle=c.flex*(force*(sa*c.c1-ca*c.s1)
       +gust*(.016*(sb*c.c2-cb*c.s2)+.007*(sd*c.c3-cd*c.s3)));
     const shorten=angle*angle*.5;
-    const x=c.x+c.rise*angle-c.x*shorten;
-    const y=c.y-mid+(c.x*angle+c.rise*shorten)/1.66;
+    const large=c.type>1;
+    const x=(t<DRIFT?c.x:c.camX)+c.rise*angle-c.camX*shorten+(large?c.offsetX:0);
+    const y=(t<DRIFT?c.y:c.camY)-mid+(c.camX*angle+c.rise*shorten)/1.66+(large?c.offsetY:0);
+    const shine=c.rank<.16?pow(max(0,sin(c.phase+t*c.speed*1.65)),18):0;
+    const rear=c.back?smooth((t-c.land)*2.2):1;
+    const light=rear*c.fade*(front**1.25)*c.shade*(c.h===3?1.15:.67+.55*c.focus)*(large ? .89 : 1.04)*(1+.48*shine);
+    const typeSize=c.type*(.94+.11*c.focus)*c.zoom*(1+.11*shine);
+    const slot=large?c.big:c.slot;
     if(!early){
-      const shine=c.rank<.16?pow(max(0,sin(c.phase+t*c.speed*1.65)),18):0;
-      emit(x,y,c.slot,1+.19*shine,1+.5*shine);
+      if(light>.035)emit(x,y,slot,typeSize,light);
       continue;
     }
+
     // Airborne letters drift first, then follow curved paths to their own
     // moving destinations. More distant letters come into focus as they land.
     const v=1-u;
@@ -524,8 +701,10 @@ function render(t){
     const px=x+(fromX-x)*v+curve*(c.turn*165+wave*33);
     const py=y+(fromY-y)*v+curve*(c.seedX*76+47*lift);
     alpha=alpha*(.79+.21*wave)+smooth((u-.16-.31*c.rank)/.5)*(.88-alpha);
-    size=mix(size,1,smooth(u));
-    emit(px,py,u>.93?c.slot:c.air,size,alpha+.13*u);
+    const settle=smooth((u-.70)/.30);
+    size=mix(size,typeSize,settle);
+    const opacity=mix(alpha+.13*u,light,settle);
+    if(opacity>.02)emit(px,py,u>.91?slot:c.air,size,opacity);
   }
   function set(x,y,ch,h,k,size=1,alpha=1){
     emit(x,y-mid,glints[h][ch][k],size,alpha);
@@ -573,10 +752,9 @@ function run(){
 }
 function pause(){paused=!paused;run()}
 motion.addEventListener('click',pause);
-replay.addEventListener('click',()=>{time=0;paused=false;bursts.length=0;run()});
+replay.addEventListener('click',()=>{time=0;paused=false;bursts.length=0;lens.mix=0;magnify(false);resetLook();run()});
 document.querySelector('main').addEventListener('pointerdown',event=>{
-  const rect=art.getBoundingClientRect();
-  if(!paused&&event.button===0)burst((event.clientX-rect.left)/dx-C,(event.clientY-rect.top)/dy);
+  if(!paused&&event.button===0)burst(lens.x+(event.clientX-width/2)/(dx*lens.scale),mid+lens.y+(event.clientY-height/2)/(dy*lens.scale));
 });
 document.addEventListener('keydown',e=>{
   if(e.target===document.body&&e.code==='Space'&&!e.repeat){e.preventDefault();pause()}
