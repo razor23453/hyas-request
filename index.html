@@ -1,0 +1,596 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#030208">
+<title>Hyacinths in ASCII</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#030208;color:#ece7ff;overflow:hidden;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+main{position:fixed;inset:0;display:grid;place-items:center;isolation:isolate;touch-action:manipulation;cursor:default;overflow:hidden}
+#art{position:absolute;top:50%;left:50%;transform-origin:center;font:normal 16px/1 "SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;font-variant-ligatures:none;letter-spacing:0;white-space:pre;font-kerning:none}
+pre{font:inherit;font-variant-ligatures:none;position:absolute;margin:0;inset:0;overflow:visible;white-space:pre;text-align:left}
+#garden{color:transparent;z-index:2}
+#garden::selection{color:#fff;background:#462b79}
+canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#stars{pointer-events:none;user-select:none}
+#stars{color:#8e85c2}
+#stars span{color:#ffefcf;text-shadow:0 0 .7em #ffc084}
+#stars i{color:#494575;font-style:normal}
+nav{position:fixed;right:calc(18px + env(safe-area-inset-right));bottom:calc(16px + env(safe-area-inset-bottom));display:flex;gap:2px}
+button{color:inherit;background:none;border:0;display:grid;place-items:center;width:46px;height:46px;cursor:pointer;opacity:.58;transition:opacity .2s;outline-offset:-3px;border-radius:50%;-webkit-tap-highlight-color:transparent}
+button::before{content:"";position:absolute;width:36px;height:36px;border:1px solid #cec4ff42;border-radius:50%;background:#110e213d}
+button:hover,button:focus-visible{opacity:1}
+button:active{transform:scale(.94)}
+svg{position:relative;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
+#play,[aria-label="Play"] #pause{display:none}
+[aria-label="Play"] #play{display:block}
+@media(max-width:600px){nav{right:calc(9px + env(safe-area-inset-right));bottom:calc(9px + env(safe-area-inset-bottom))}}
+</style>
+</head>
+<body>
+<main aria-label="Animated ASCII art of three hyacinths">
+  <div id="art">
+    <pre id="stars" aria-hidden="true"></pre>
+    <pre id="garden" role="img" aria-label="Blue, violet and pink hyacinths made from ASCII characters"></pre>
+  </div>
+  <canvas id="breeze" aria-hidden="true"></canvas>
+</main>
+<nav aria-label="Animation">
+<button id="motion" aria-label="Pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="pause" d="M9 6v12M15 6v12" stroke-width="2.3"/><path id="play" d="M8 5.5 18.5 12 8 18.5Z" fill="currentColor"/></svg></button>
+<button id="replay" aria-label="Replay"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 10a8 8 0 1 1 .4 5M4.5 4.7V10h5.3"/></svg></button>
+</nav>
+<script>
+'use strict';
+const art=document.querySelector('#art'),garden=document.querySelector('#garden');
+const stars=document.querySelector('#stars');
+const motion=document.querySelector('#motion'),replay=document.querySelector('#replay');
+const {sin,cos,abs,round,max,min,floor,ceil,pow,sqrt,PI}=Math,TAU=PI*2;
+const clamp=x=>max(0,min(1,x)), mix=(a,b,t)=>a+(b-a)*t;
+function smooth(t){t=clamp(t);return t*t*(3-2*t)}
+function random(seed){
+  return (a=0,b=1)=>{
+    seed=(Math.imul(1664525,seed)+1013904223)>>>0;
+    return mix(a,b,seed/4294967296);
+  }
+}
+const rand=random(793);
+const choose=s=>s[floor(rand(0,s.length))];
+const W=289,H=197,C=(W-1)/2,mid=(H-1)/2;
+const unit=800/W,step=unit*1.66;
+const matrix=()=>Array.from({length:H},()=>Array(W).fill(null));
+const grid=matrix();
+// Tone is encoded twice, in character density and in the ink on that character.
+// All positions are in the final monospace text grid, including the starlight.
+const scale=[
+  ".,:'",":;-,.",":i;!+",";~!<+","=+x*o","xvoa+","X*oO%","O%8#X","%#8WM","@#MW","@#&"
+];
+const palettes=[
+ ['#132861','#466cff','#5ca8ff','#e8ffff'],
+ ['#2e106f','#8145fd','#b579ff','#fff0ff'],
+ ['#590e58','#c032cf','#ff73d4','#fff2f7'],
+ ['#023031','#06876b','#39e9ab','#c5fff1'],
+ ['#6b361b','#f29953','#ffdc93','#fffffe']
+];
+const tones=palettes.map(colors=>Array.from({length:11},(_,k)=>{
+  const a=k*.3,i=min(2,floor(a));
+  const rgb=[1,3,5].map(j=>round(mix(parseInt(colors[i].slice(j,j+2),16),parseInt(colors[i+1].slice(j,j+2),16),a-i)));
+  return 'rgb('+rgb.join(',')+')';
+}));
+// Walk a parametric surface in small strips. Each triangle assigns ASCII ink
+// to the character centres it covers, carrying the surface coordinates with it.
+function project(p,u,b){
+  return {x:C+p.x/unit,y:mid+(p.y-500)/step,z:p.z||0,u,b};
+}
+function triangle(p,q,r,ink){
+  const x0=max(0,ceil(min(p.x,q.x,r.x))),x1=min(W-1,floor(max(p.x,q.x,r.x)));
+  const y0=max(0,ceil(min(p.y,q.y,r.y))),y1=min(H-1,floor(max(p.y,q.y,r.y)));
+  if(x0>x1||y0>y1)return;
+  const ax=q.x-p.x,ay=q.y-p.y,bx=r.x-p.x,by=r.y-p.y;
+  const det=ax*by-ay*bx;
+  if(abs(det)<1e-8)return;
+  for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
+    const a=((x-p.x)*by-(y-p.y)*bx)/det;
+    const b=((y-p.y)*ax-(x-p.x)*ay)/det,c=1-a-b;
+    if(a<-.00001||b<-.00001||c<-.00001)continue;
+    ink(x,y,p.u*c+q.u*a+r.u*b,p.b*c+q.b*a+r.b*b,p.z*c+q.z*a+r.z*b);
+  }
+}
+function surface(at,ink,start,n,m){
+  let previous;
+  for(let i=0;i<=n;i++){
+    const u=mix(start,1,i/n),row=[];
+    for(let j=0;j<=m;j++){
+      const b=2*j/m-1;
+      row.push(project(at(u,b),u,b));
+      if(i&&j){
+        triangle(previous[j-1],previous[j],row[j],ink);
+        triangle(previous[j-1],row[j],row[j-1],ink);
+      }
+    }
+    previous=row;
+  }
+}
+function put(x,y,h,k,start,ch,object,z=0){
+  const old=grid[y][x];
+  if(old&&object&&old.object===object&&old.z>z)return;
+  k=round(max(0,min(10,k)));
+  grid[y][x]={x:x-C,y,ch:ch||choose(scale[k]),h,k,start,object,z};
+}
+// Each raceme has a curved stalk with florets arranged in a spiral.
+const spikes=[
+  {root:-6,x:-233,y:295,dx:82,dy:248,hue:224,size:.913,count:30,delay:1.55},
+  {root:7,x:221,y:234,dx:-58,dy:278,hue:298,size:.953,count:31,delay:1.85},
+  {root:0,x:13,y:133,dx:-25,dy:315,hue:261,size:1.08,count:33,delay:1.15}
+];
+const ground=913;
+function axis(s,t){return {x:s.x+s.dx*t+sin(PI*t)*s.dx*.07,y:s.y+s.dy*t}}
+function makeFlorets(s,seed){
+  const r=random(seed);
+  s.flowers=[];
+  for(let i=0;i<s.count;i++){
+    const t=i/(s.count-1),p=axis(s,t);
+    const a=i*2.39996+r(-.19,.19)+seed;
+    const tilt=mix(-1.24,.52,pow(t,.59))+r(-.23,.23);
+    const size=s.size*(.63+.37*smooth(t*3.3))*r(.88,1.09);
+    const depth=cos(a)*cos(tilt);
+    const f={...p,t,a,tilt,size,depth,h:s.hue+r(-10,10),
+      start:s.delay+(1-t)*2.85+r(-.24,.24),seed:i+1000*seed};
+    s.flowers.push(f);
+  }
+  s.flowers.sort((a,b)=>a.depth-b.depth);
+}
+spikes.forEach((s,i)=>makeFlorets(s,[32,45,78][i]));
+
+// A six-lobed bell. Project a flared tube with tips that curl back in space.
+function paintFlower(f){
+  const r=random(f.seed+506);
+  const {a,tilt,depth}=f, h=f.h, v=sin(tilt),w=cos(tilt),sa=sin(a),ca=cos(a);
+  const length=r(54,65),spin=r(0,TAU),open=.55+.45*smooth(f.t*4);
+  const nx=sa*w,ny=v;
+  const face={x:length*nx,y:length*ny};
+  f.faceX=f.x+face.x*f.size;f.faceY=f.y+face.y*f.size;
+  const shade=clamp(.46+.54*depth);
+  const petals=[];
+  for(let i=0;i<6;i++){
+    const angle=spin+TAU*i/6+r(-.055,.055),curl=r(21,32),L=r(32,39)*open;
+    const twist=r(-.16,.08),bend=r(-5,6);
+    // u follows the midrib. b crosses the petal from one edge to the other.
+    const point=(u,b)=>{
+      const q=max(0,u),bowl=1+min(0,u);
+      const angle2=angle+twist*q*q;
+      const radius=3+9*bowl*bowl+L*sin(q*1.37);
+      const spread=(2+5.7*bowl*bowl+10.2*open*sin(pow(q,.93)*PI))*(1-.93*pow(q,2.6));
+      const x=radius*cos(angle2)-b*spread*sin(angle2);
+      const y=radius*sin(angle2)+b*spread*cos(angle2);
+      const z=length*bowl+q*(28-curl*pow(q,1.65)) + b*b*(2+7*sin(PI*q))*bowl+b*bend*sin(q*PI);
+      return {x:x*ca-y*sa*v+z*nx,y:y*w+z*ny,z:-x*sa-y*ca*v+z*depth};
+    };
+    petals.push({point,z:point(.58,0).z,ph:h+r(-7,7),value:r(-6,5)});
+  }
+  for(const [petal,{point,value}] of petals.entries()){
+    const sample=(u,b)=>{
+      const p=point(u,b);
+      return {x:f.x+p.x*f.size,y:f.y+p.y*f.size,z:p.z};
+    };
+    surface(sample,(x,y,u,b,z)=>{
+      const q=max(0,u),edge=abs(b);
+      const lip=pow(edge,6)*2.22+2.15*pow(q,5);
+      const vein=pow(1-edge,10)*1.75+.45*cos(b*13);
+      const curl=clamp((length*depth-z+32)/68);
+      const light=3.68*shade-1.1+value*.10+.95*curl;
+      let k=light+(u<0?.6+1.2*(1+u):.15+4.45*smooth(u*1.34)) + lip+vein;
+      if(u<0)k-=1.5;
+      if(edge>.92)k+=.8;
+      const start=f.start+.31+.36*u+.12*edge+rand(-.14,.14);
+      put(x,y,f.ink,k+rand(-.6,.6),start,null,f,z);
+      if(grid[y][x].object===f&&grid[y][x].z===z)grid[y][x].petal=petal;
+    },-1,16,6);
+  }
+  // Bright stamens form a ring around the shadowed throat.
+  if(depth>.43){
+    const center=project({x:f.faceX,y:f.faceY});
+    for(let i=0;i<6;i++){
+      const a=spin+i*TAU/6;
+      const x=round(center.x+2.55*cos(a)*f.size),y=round(center.y+1.55*sin(a)*f.size);
+      put(x,y,4,r(7.5,9.6),f.start+.72,choose('W@#8'),f,200);
+    }
+    put(round(center.x),round(center.y),4,10,f.start+.85,'@',f,210);
+  }
+}
+
+function blade(x0,x1,y1,x2,y2,x3,y3,width,h,delay,stem=false){
+  const r=random(243+x3*9),points=[];
+  const cubic=(a,b,c,d,t)=>a*(1-t)**3+3*b*t*(1-t)**2+3*c*t*t*(1-t)+d*t**3;
+  const path=t=>{
+    if(stem&&t>=.55)return axis(stem,(1-t)/.45);
+    const u=stem?t/.55:t;
+    return {x:cubic(x0,x1,x2,x3,u),y:cubic(ground,y1,y2,y3,u)};
+  };
+  const fold=r(2.3,4.7), turn=r(-1.8,1.8);
+  function at(t,b){
+    const p=path(t),q=path(t+.0001),dx=q.x-p.x,dy=q.y-p.y;
+    const l=Math.hypot(dx,dy),twist=sin(t*fold+turn);
+    const half=width*(stem?1-.8*t*t:(.15*(1-t)+pow(sin(PI*t),.77))*(1-.34*twist*twist));
+    const d=half*(b+(stem?0:.56*twist*(1-abs(b))));
+    return {x:p.x-dy*d/l,y:p.y+dx*d/l};
+  }
+  surface(at,(x,y,t,b)=>{
+    const edge=abs(b),side=b*x3>0;
+    const venation=.82*cos(b*21+t*3)+.58*cos(b*12);
+    const slope=path(t+.001).x-path(t).x;
+    const line=abs(slope)<.13?'|':slope<0?'\\':'/';
+    const rib=edge<.076||edge>.9;
+    const k=2.65+1.65*t+(side?1.92:0)+venation+pow(edge,6)*3.4+pow(1-edge,10)*4.6;
+    const start=stem?delay+(t<.55?t*1.94:1.07+(t-.55)*6.4):delay+1.88*t;
+    let ch=rib?line:choose(side?'ix+*oxX%':';:!i/x+');
+    if(ch==='/')ch=line;
+    put(x,y,3,k+r(-.8,.9),start+r(-.12,.13),ch);
+  },0,92,6);
+}
+
+
+function plant(){
+  blade(3,-24,724,-72,523,-88,470,23,171,.24);
+  blade(2,58,734,35,540,92,420,18,163,.08);
+  blade(-3,-72,750,-195,582,-320,560,32,168,.28);
+  blade(6,70,786,270,605,314,479,31,171,.35);
+  for(const s of spikes){
+    const bottom=axis(s,1);
+    blade(s.root,s.root+s.x*.17,ground-171,bottom.x+s.dx*.45,bottom.y+s.dy*.45,
+          bottom.x,bottom.y,10,157,s.delay-1.14,s);
+  }
+  blade(-5,-49,800,-207,605,-359,721,28,166,.57);
+  blade(4,94,830,217,605,362,664,26,160,.74);
+  blade(0,-35,779,-111,668,-182,651,32,154,.46);
+  blade(0,46,863,63,670,188,611,31,165,.57);
+  blade(0,2,855,-36,755,6,671,23,160,.81);
+}
+
+plant();
+spikes.forEach((s,i)=>s.flowers.forEach(f=>{
+  f.ink=[0,2,1][i];
+  paintFlower(f);
+}));
+// A layer of shadow falls beyond the foreground flowers' curled edges.
+const shadeMap=new Float32Array(W*H).fill(1);
+for(const row of grid)for(const cell of row){
+  if(!cell||cell.h>2||cell.object.depth<.31)continue;
+  for(let j=-2;j<=3;j++)for(let i=-4;i<=4;i++){
+    const d=grid[cell.y+j]?.[cell.x+C+i];
+    if(!d||d.h>2||d.object===cell.object||d.object.depth>=cell.object.depth)continue;
+    const offset=d.y*W+d.x+C;
+    const distance=sqrt((i-.3)**2+((j-.7)*1.55)**2);
+    shadeMap[offset]=min(shadeMap[offset],.07+.15*distance);
+  }
+}
+for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+  const c=grid[y][x],r=shadeMap[y*W+x];
+  if(!c||r>=1)continue;
+  c.k=round(c.k*r);
+  c.ch=choose(scale[c.k]);
+}
+
+// Light catches the rim of the nearer petal where two surfaces overlap.
+for(const row of grid)for(const c of row){
+  if(!c||c.h>2)continue;
+  let rim=0;
+  for(const [i,j] of [[0,-1],[-1,0],[1,0],[0,1]]){
+    const other=grid[c.y+j]?.[c.x+C+i];
+    if(!other||other.h===3)rim=max(rim,1.3);
+    else if(other.object!==c.object&&other.object.depth<c.object.depth)rim=max(rim,3.4);
+    else if(other.object===c.object&&other.petal!==c.petal&&c.z>other.z)rim=max(rim,3.6);
+  }
+  if(rim>0){
+    c.k=min(10,round(c.k+rim*(.76+.24*c.object.depth)));
+    c.ch=choose(scale[c.k]);
+  }
+}
+// Every glyph has a permanent home in the selectable, plain-text bouquet.
+garden.textContent=grid.map(row=>row.map(c=>c?c.ch:' ').join('')).join('\n');
+const cells=grid.flat().filter(Boolean);
+let canvas=document.querySelector('#breeze');
+const DRIFT=3, FINISHED=15;
+const rootRow=mid+(ground-500)/step;
+
+// Cache only actual ASCII letters, including their soft glow. All motion uses
+// the same letter sprites, even when a browser has to use the 2D renderer.
+const sheet=document.createElement('canvas'),atlas=sheet.getContext('2d');
+sheet.width=1024;sheet.height=2048;
+atlas.textAlign='center';atlas.textBaseline='middle';
+const letters=new Map();
+function letter(ch,h,k){
+  const key=ch.charCodeAt(0)+128*(h*11+k);
+  if(letters.has(key))return letters.get(key);
+  const i=letters.size,x=(i%32)*32+16,y=floor(i/32)*32+16;
+  atlas.font=(k>=5?'bold ':'')+'16px Consolas, Menlo, monospace';
+  atlas.fillStyle=tones[h][k];
+  atlas.shadowColor=palettes[h][k<8?1:2]+(k<3?'70':k<5?'c0':'ff');
+  atlas.shadowBlur=k<4?4:8;
+  atlas.save();
+  atlas.beginPath();atlas.rect(x-15,y-15,30,30);atlas.clip();
+  atlas.fillText(ch,x,y+1);
+  if(k>=6){
+    atlas.globalAlpha=.45;atlas.shadowBlur=12;atlas.fillText(ch,x,y+1);
+  }
+  atlas.restore();
+  letters.set(key,i);
+  return i;
+}
+const glints=palettes.map((_,h)=>Object.fromEntries(Array.from('.:+*-|x',ch=>
+  [ch,Array.from({length:11},(_,k)=>letter(ch,h,k))])));
+const rng=random(202611);
+for(const c of cells){
+  c.slot=letter(c.ch,c.h,c.k);
+  c.air=letter(c.ch,c.h,max(c.k,round(rng(5,9))));
+  c.rank=rng();c.phase=rng(0,TAU);c.speed=rng(.42,1.12);
+  c.seedX=rng(-1.08,1.08);c.seedY=rng(-1.1,1.1);
+  c.turn=rng(-1,1);c.size=rng(.64,1.3);
+  c.land=6.9+c.start*1.19+rng(-.31,.31);
+  c.launch=DRIFT+max(0,c.start)*.61+rng(0,.98);
+  c.flight=1/(c.land-c.launch);
+  // The growing stalk bends more as it rises. A gust propagates from left to right.
+  const height=clamp((rootRow-c.y)/181);
+  const spread=c.x/125;
+  const flex=min(1.1,Math.hypot(height,spread*.78));
+  const lag=spread*.81+height*.66;
+  c.flex=flex*(1.52-.52*flex);
+  c.s1=sin(lag);c.c1=cos(lag);
+  c.s2=sin(lag*1.95+height*1.6);c.c2=cos(lag*1.95+height*1.6);
+  c.s3=sin(3.7*spread-3.2*height);c.c3=cos(3.7*spread-3.2*height);
+  c.rise=(rootRow-c.y)*1.66;
+}
+const batch=new Float32Array((cells.length+3000)*5);
+let count=0;
+function emit(x,y,slot,size=1,opacity=1){
+  batch[count++]=x;
+  batch[count++]=y;
+  batch[count++]=slot;
+  batch[count++]=size;
+  batch[count++]=opacity;
+}
+function gpuRenderer(gl){
+  const program=gl.createProgram();
+  function shader(type,source){
+    const sh=gl.createShader(type);
+    gl.shaderSource(sh,source);gl.compileShader(sh);
+    if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh));
+    gl.attachShader(program,sh);
+  }
+  shader(gl.VERTEX_SHADER,`
+    attribute vec2 pos;
+    attribute float tile, size, opacity;
+    uniform vec3 scaling;
+    varying vec2 uv;
+    varying float light;
+    void main(){
+      gl_Position=vec4(pos*scaling.xy,0.,1.);
+      gl_PointSize=size*scaling.z;
+      uv=vec2(mod(tile,32.),floor(tile/32.));
+      light=opacity;
+    }`);
+  shader(gl.FRAGMENT_SHADER,`
+    precision mediump float;
+    uniform sampler2D glyphs;
+    varying vec2 uv;
+    varying float light;
+    void main(){
+      vec2 sampleAt=(uv+gl_PointCoord)/vec2(32.,64.);
+      gl_FragColor=texture2D(glyphs,sampleAt,-0.26)*light;
+    }`);
+  gl.linkProgram(program);
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  const buffer=gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+  gl.bufferData(gl.ARRAY_BUFFER,batch.byteLength,gl.DYNAMIC_DRAW);
+  for(const [name,n,offset] of [['pos',2,0],['tile',1,8],['size',1,12],['opacity',1,16]]){
+    const attr=gl.getAttribLocation(program,name);
+    gl.enableVertexAttribArray(attr);gl.vertexAttribPointer(attr,n,gl.FLOAT,false,20,offset);
+  }
+  const scaling=gl.getUniformLocation(program,'scaling');
+  const texture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,texture);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,sheet);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
+  return ()=>{
+    gl.viewport(0,0,canvas.width,canvas.height);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.uniform3f(scaling,2*dx/width,-2*dy/height,2*dy*canvas.height/height);
+    gl.bufferSubData(gl.ARRAY_BUFFER,0,batch.subarray(0,count));
+    gl.drawArrays(gl.POINTS,0,count/5);
+  };
+}
+function cpuRenderer(canvas2d){
+  const ctx=canvas2d.getContext('2d');
+  return ()=>{
+    ctx.setTransform(canvas2d.width/width,0,0,canvas2d.height/height,canvas2d.width/2,canvas2d.height/2);
+    ctx.clearRect(-width/2,-height/2,width,height);
+    ctx.globalCompositeOperation='lighter';
+    for(let i=0;i<count;i+=5){
+      const tile=batch[i+2],r=batch[i+3]*dy;
+      ctx.globalAlpha=min(1,batch[i+4]);
+      ctx.drawImage(sheet,(tile%32)*32,floor(tile/32)*32,32,32,batch[i]*dx-r,batch[i+1]*dy-r,r*2,r*2);
+    }
+    ctx.globalAlpha=1;
+  };
+}
+let gl=canvas.getContext('webgl',{alpha:true,antialias:false,depth:false,stencil:false});
+function createRenderer(){
+  if(!gl)return cpuRenderer(canvas);
+  try{return gpuRenderer(gl)}
+  catch(error){
+    // A canvas that has been given a WebGL context cannot also host 2D.
+    const fallback=canvas.cloneNode(false);
+    canvas.replaceWith(fallback);
+    canvas=fallback;gl=null;
+    return cpuRenderer(canvas);
+  }
+}
+let draw=createRenderer();
+canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();cancelAnimationFrame(frame)});
+canvas.addEventListener('webglcontextrestored',()=>{draw=createRenderer();run()});
+
+let width,height,dx,dy;
+function resize(){
+  width=innerWidth;height=innerHeight;
+  const pixelRatio=min(max(devicePixelRatio||1,gl?1.5:1),3,sqrt(2900000/(width*height)));
+  canvas.width=round(width*pixelRatio);canvas.height=round(height*pixelRatio);
+  art.style.transform='none';art.style.width=W+'ch';art.style.height=H+'em';
+  const box=art.getBoundingClientRect();
+  const sx=min((width-4)/box.width,(height*.97)/box.height);
+  const sy=min(sx*1.13,height*.97/box.height);
+  art.style.transform='translate(-50%,-50%) scale('+sx+','+sy+')';
+  dx=box.width*sx/W;dy=box.height*sy/H;
+  const extraX=min(440,max(0,ceil((width/dx-W)/2)));
+  const extraY=min(250,max(0,ceil((height/dy-H)/2)));
+  const r=random(729);
+  stars.style.left=(-extraX)+'ch';stars.style.top=(-extraY)+'em';
+  stars.innerHTML=Array.from({length:H+extraY*2},(_,y)=>{
+    let row='',last=0;
+    for(let x=0;x<W+extraX*2;x++){
+      const n=r();
+      if(n>.018)continue;
+      row+=' '.repeat(x-last)+(n<.00042?'<span>+</span>':n<.001?'*':n<.004?'.':n<.006?'<i>:</i>':'<i>.</i>');
+      last=x+1;
+    }
+    return row;
+  }).join('\n');
+}
+const bursts=[];
+function burst(x,y){
+  if(bursts.length>=4)bursts.shift();
+  bursts.push({x,y,at:time,rays:Array.from({length:82},()=>({
+    a:rand(0,TAU),r:rand(5,52),h:floor(rand(0,5)),ch:choose('*.+:x')
+  }))});
+}
+const sparkles=Array.from({length:295},()=>({
+  x:rand(-C,C),y:rand(0,H),phase:rand(0,TAU),speed:rand(.72,2.56),h:floor(rand(0,5))
+}));
+
+function render(t){
+  count=0;
+  const rx=width/(2*dx),ry=height/(2*dy);
+  const crowd=clamp(width*height/1080000);
+  const gust=smooth((t-4.6)/4);
+  const a=1.17*t,b=1.92*t+.7,d=2.65*t+1.3;
+  const sa=sin(a),ca=cos(a),sb=sin(b),cb=cos(b),sd=sin(d),cd=cos(d);
+  const force=gust*(.047+.014*sin(.51*t));
+  const radius=min(5.5,13/dy);
+  const hero=.006+.012*crowd,small=.048+.032*crowd;
+  for(const c of cells){
+    const early=t<c.land;
+    let u=1;
+    if(early){
+      u=smooth((t-c.launch)*c.flight);
+      if(c.rank>.19&&u<.16+.31*c.rank)continue;
+    }
+    // Rotate each letter about the rooted base by a height-dependent angle.
+    // The smaller waves trail behind the main gust, like a flexible stem.
+    const angle=c.flex*(force*(sa*c.c1-ca*c.s1)
+      +gust*(.016*(sb*c.c2-cb*c.s2)+.007*(sd*c.c3-cd*c.s3)));
+    const shorten=angle*angle*.5;
+    const x=c.x+c.rise*angle-c.x*shorten;
+    const y=c.y-mid+(c.x*angle+c.rise*shorten)/1.66;
+    if(!early){
+      const shine=c.rank<.16?pow(max(0,sin(c.phase+t*c.speed*1.65)),18):0;
+      emit(x,y,c.slot,1+.19*shine,1+.5*shine);
+      continue;
+    }
+    // Airborne letters drift first, then follow curved paths to their own
+    // moving destinations. More distant letters come into focus as they land.
+    const v=1-u;
+    let alpha,size;
+    if(c.rank<hero){
+      alpha=.7;size=radius*c.size;
+    }else if(c.rank<small){
+      alpha=.38;size=radius*.56*c.size;
+    }else if(c.rank<.19){
+      alpha=.21;size=radius*.32*c.size;
+    }else{
+      alpha=0;size=.69;
+    }
+    const phase=t*c.speed+c.phase;
+    const wave=sin(phase),lift=cos(phase*.77+c.seedX*2);
+    const driftX=c.seedX+.088*wave+.062*sin(.64*t+c.seedY*4);
+    const driftY=c.seedY+.079*lift+.049*cos(t*.55+c.seedX*3);
+    const fromX=driftX*rx,fromY=driftY*ry;
+    const curve=u*v;
+    const px=x+(fromX-x)*v+curve*(c.turn*165+wave*33);
+    const py=y+(fromY-y)*v+curve*(c.seedX*76+47*lift);
+    alpha=alpha*(.79+.21*wave)+smooth((u-.16-.31*c.rank)/.5)*(.88-alpha);
+    size=mix(size,1,smooth(u));
+    emit(px,py,u>.93?c.slot:c.air,size,alpha+.13*u);
+  }
+  function set(x,y,ch,h,k,size=1,alpha=1){
+    emit(x,y-mid,glints[h][ch][k],size,alpha);
+  }
+  for(const s of sparkles){
+    const v=sin(s.phase+s.speed*t*.6);
+    if(v<-.52)continue;
+    const x=s.x+sin(s.phase+t*.31)*4,y=(s.y+H-t*s.speed%H)%H;
+    set(x,y,v>.89?'*':v>.69?'+':'.',s.h,v>.89?10:v>.6?7:4,1+.82*max(0,v),.63);
+  }
+  const orbit=clamp((t-6.1)/4.1);
+  for(let i=0;i<500*orbit;i++){
+    const u=i/500;
+    const a=TAU*1.72*u-1.19,rad=17+111*sin(2.15*u);
+    const x=rad*cos(a),y=mid+90-107*u+rad*(.1*sin(a)-.053*cos(a));
+    const p=sin(a*3-2*t);
+    if(p<-.45&&i%2===0)continue;
+    set(x,y,p>.976?'*':p>.81?'+':p>.56?':':'.',4,p>.97?10:p>.5?8:5,1,.55*smooth((orbit-u)*13));
+  }
+  for(let i=bursts.length-1;i>=0;i--){
+    const b=bursts[i],u=clamp((t-b.at)/1.65);
+    if(u>=1){bursts.splice(i,1);continue}
+    for(const p of b.rays){
+      const a=p.a+u*.9,d=p.r*(1-(1-u)**3);
+      set(b.x+cos(a)*d,b.y+sin(a)*d*.58+u*u*10,u>.62?'.':p.ch,p.h,round(10-u*7),1.6-u*.5,1-u);
+    }
+  }
+  draw();
+}
+
+const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+let paused=reduced.matches,time=paused?FINISHED:0,frame=0,last=0;
+function animate(now){
+  if(now-last>=(gl?15:32)){
+    if(last)time+=min(.1,(now-last)/1000);
+    last=now;render(time);
+  }
+  frame=requestAnimationFrame(animate);
+}
+function run(){
+  cancelAnimationFrame(frame);last=0;
+  motion.setAttribute('aria-label',paused?'Play':'Pause');
+  render(time);
+  if(!paused&&!document.hidden&&!gl?.isContextLost())frame=requestAnimationFrame(animate);
+}
+function pause(){paused=!paused;run()}
+motion.addEventListener('click',pause);
+replay.addEventListener('click',()=>{time=0;paused=false;bursts.length=0;run()});
+document.querySelector('main').addEventListener('pointerdown',event=>{
+  const rect=art.getBoundingClientRect();
+  if(!paused&&event.button===0)burst((event.clientX-rect.left)/dx-C,(event.clientY-rect.top)/dy);
+});
+document.addEventListener('keydown',e=>{
+  if(e.target===document.body&&e.code==='Space'&&!e.repeat){e.preventDefault();pause()}
+});
+document.addEventListener('visibilitychange',run);
+window.addEventListener('resize',()=>{resize();run()});
+function preference(){
+  paused=reduced.matches;
+  if(paused){time=FINISHED;bursts.length=0}
+  run();
+}
+if(reduced.addEventListener)reduced.addEventListener('change',preference);
+else reduced.addListener(preference);
+resize();run();
+</script>
+</body>
+</html>
